@@ -100,7 +100,7 @@ This round adds the git-side trigger path that feeds the existing pending-queue 
 ### Commands
 - `prov-hook git-event post-commit --repo <path>`: resolves the repo root, reads the current `HEAD`, and enqueues that commit hash if the repo already has a capture store/history.
 - `prov-hook git-event post-rewrite --repo <path>`: reads stdin as newline-delimited `<old> <new>` pairs, keeps only the newest SHA per line, caps the queue at 1000 entries, and enqueues the new commit SHA values.
-- `prov-hook install-git --repo <path>`: installs hooks into the effective hooks directory (absolute or relative `core.hooksPath`, or `git rev-parse --git-path hooks`) for `post-commit` and `post-rewrite`.
+- `prov-hook install-git --repo <path>`: installs hooks into the effective hooks directory (absolute or relative `core.hooksPath`, or `git rev-parse --git-path hooks`) for `post-commit`, `post-rewrite`, and `pre-push`.
 - `prov-hook uninstall-git --repo <path>`: removes only the managed block and restores the original hook bytes exactly.
 - `prov-hook doctor --repo <path>`: prints the git-hooks status line without writing anything to disk.
 
@@ -127,6 +127,31 @@ PR commits come from `git rev-list --no-merges <merge_base>..<head>`, capped at 
 Counts are summed per commit, not deduplicated across the pull request: if a line is rewritten in two commits, it can count once in each commit. `tools` comes from stored AI-change events matched to each commit's changed paths and time window; rewrite source commits are included for carried attribution. The current capture source records `codex` as its agent tool.
 
 To prepare `prs.json`, start with `gh pr list --state all --json number,title,author,state,url,baseRefOid,headRefOid`, then map `state` to `status` (`OPEN`/`MERGED`/`CLOSED` to `open`/`merged`/`closed`), `author.login` to `author`, and `baseRefOid`/`headRefOid` to `base`/`head`. If the PR commits are not present locally, first fetch them with `git fetch origin "refs/pull/*/head:refs/remotes/origin/pr/*"`.
+
+## Round 10: package a commit report in a Git note
+
+`prov-hook write-note --repo <path> --commit <rev>` writes a version 1 projection of the derived report under `refs/notes/prov`; it does not embed the local report or sidecar. It defaults to the current repository and `HEAD`. The detached pending-derive worker writes a note for each newly derived commit. The local sidecar remains unchanged. A note from the previous `prov.commit-note/0.1` format is projected to v1 on the next write. A v1 note with an older algorithm version is replaced after re-derivation, including by the pending-derive worker. An unrelated note is not overwritten unless `--replace` is supplied.
+
+The note schema is `schemaVersion: 1`. Its exact fields are:
+
+- Top level: `schemaVersion`, `repoId`, `commit`, `algorithmVersion`, `lineSurvivalVersion`, `derivedAt`, `tools`, `counts`, `coverageBand`, `files`.
+- `tools[]`: `adapterId`, `toolId`.
+- `counts` and each file's `counts`: `eligible`, `ai_direct`, `ai_strong`, `ai_probable`, `mixed`, `unknown`, `excluded`, `deterministicPct`, `linkedPct`.
+- `files[]`: `path`, `counts`, `ranges`.
+- `ranges[]`: `startLine`, `endLine`, `endLineExclusive`, `category`, `score`, `confidenceBand`, `primaryBasis`, `supportingBasis`, `limitingBasis`, `operation`, `algorithmProfile`, `scoreProfile`, `exclusionClassifier`, `exclusionReason`, `priorAiOrigin`.
+- `priorAiOrigin`: `originCommit`, `originLine`, `overlap`.
+
+The pushed note never contains source text or file contents, snapshots, per-line hashes, session IDs or tool-call/session references, event IDs, prompts, command text, absolute local paths, report parent/patch metadata, or unknown fields. Operation, basis, coverage, and classifier values are retained only when they match known fixed codes; other values are dropped. File paths are checked to be repository-relative. The local sidecar still contains its original richer data and is not modified by note projection.
+
+The sidecar's `hash` is the first 16 hexadecimal characters of an unsalted SHA-256 digest of the committed line bytes. `sessionRef` is the raw hook `tool_use_id`, which identifies a tool call and is not the hook's `session_id`. Both stay in the local sidecar and are excluded from notes. `exclusionReason` is a fixed classifier code, not descriptive text. The projected note accepts only enumerated values for fields that could otherwise carry free text; it does not copy arbitrary report strings into the note.
+
+`prov-hook push-notes [--repo <path>] [--remote <name>] [--dry-run]` pushes only `refs/notes/prov` and never force-pushes. The installed `pre-push` hook invokes it for the same remote and preserves stdin for any existing user hook. It first writes notes from reports already derived, newest commit first, then derives commits with no report oldest first and writes their notes. By default, preparation has a 5-second total budget; set `git config prov.notesPrepareTimeoutMs <milliseconds>` to change it (bounded to 100 to 10000 ms). If preparation cannot finish, it skips remaining notes and lets the branch push proceed. A note push failure also prints one warning and lets the branch push proceed; set `git config prov.strictNotesPush true` to make note-push failures block.
+
+Before pushing or fetching, the tool fetches remote notes into a temporary ref, selects the later `derivedAt` note when both sides have a note for the same commit (ties use lexical JSON order), then runs `git notes merge --strategy=ours` so notes for different commits are retained. The push itself is never forced. `prov-hook fetch-notes [--repo <path>] [--remote <name>]` fetches and merges the note ref without pushing.
+
+Notes are unsigned Git data. Anyone with push access can edit or replace them, and a repository administrator can rewrite the ref. Treat them as attribution metadata for reporting, not as tamper-proof evidence. The only data sent is the exact v1 field list above: repo and commit identifiers, schema/algorithm/line-survival versions, derive timestamp, tool names, counts and percentages, coverage band, relative file paths, and the listed attribution range fields. Source text, the sidecar's per-line hashes, `sessionRef`/tool-call IDs, hook session IDs, event IDs, snapshots and snapshot hashes, prompts, command text, absolute local paths, and unlisted report or sidecar fields never leave through the note.
+
+Local derivation handles ordinary commits, amend, rebase, and cherry-pick through the existing rewrite capture/derive path. Web-UI squash merges are not derived locally yet. This keeps our notes separate from other tools' refs such as `refs/notes/ai`.
 ## Round 8: coexistence and repo-less Git hooks
 
 Codex setup now identifies its handler by the executable plus the sole `codex` argument, even when other command handlers share the same event group. Doctor checks for exactly one matching handler per event and remains read-only. Install updates only our command values or appends missing handler tables; uninstall removes only our tables and retains sibling handlers and hook-state tables byte-for-byte. Legacy marker blocks remain supported, and reversible `[features].hooks` metadata is preserved.
