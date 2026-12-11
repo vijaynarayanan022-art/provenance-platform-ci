@@ -185,6 +185,18 @@ fn output(repo: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
+#[cfg(unix)]
+fn make_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    permissions.set_mode(permissions.mode() | 0o111);
+    fs::set_permissions(path, permissions).unwrap();
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) {}
+
 fn derive_and_note(repo: &Path, store: &Path, revision: &str) {
     let derived = command(env!("CARGO_BIN_EXE_prov-hook"))
         .args([
@@ -982,6 +994,7 @@ fn notes_push_fails_open_by_default_and_strict_mode_blocks_the_branch_push() {
     let fixture = Fixture::new("push-fail-open");
     let receiver_hook = fixture.remote.join("hooks").join("pre-receive");
     fs::write(&receiver_hook, "#!/bin/sh\nwhile read old new ref; do [ \"$ref\" = \"refs/notes/prov\" ] && exit 1; done\nexit 0\n").unwrap();
+    make_executable(&receiver_hook);
     let first = fixture.make_note("first line");
     let push_output = fixture.cli(&["push-notes", "--repo", fixture.repo.to_str().unwrap()]);
     assert!(push_output.status.success());
@@ -1048,6 +1061,7 @@ fn pre_push_install_is_idempotent_chains_existing_hook_and_uninstall_preserves_u
         "#!/bin/sh\necho user-hook-ran >> \"$HOOK_LOG\"\ncat > \"$HOOK_INPUT\"\nexit 0\n",
     )
     .unwrap();
+    make_executable(&hook_path);
     let before = fixture.cli(&["enable", "--repo", fixture.repo.to_str().unwrap()]);
     assert!(before.status.success());
     let first = fs::read(&hook_path).unwrap();

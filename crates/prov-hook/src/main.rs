@@ -287,18 +287,22 @@ fn derive_pending_command(args: &[String]) {
         let Ok(paths) = prov_capture::commit::derive_pending(&repo) else {
             return;
         };
+        if paths.is_empty() {
+            if std::time::Instant::now() >= deadline
+                || prov_capture::commit::pending_status(&repo).is_ok_and(|(count, _)| count == 0)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
         for path in paths {
             let Some(commit) = path.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
             let _ = notes::write_for_revision(&repo, commit, false);
         }
-        if std::time::Instant::now() >= deadline
-            || prov_capture::commit::pending_status(&repo).is_ok_and(|(count, _)| count == 0)
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
+        break;
     }
 }
 
