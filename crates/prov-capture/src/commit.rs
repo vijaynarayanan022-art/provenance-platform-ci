@@ -376,6 +376,9 @@ pub struct CommitReports {
 pub fn tools_for_commits(repo_path: &Path, commits: &[String]) -> Result<Vec<Vec<String>>, String> {
     let (repo, _, store) = repo_context(repo_path)?;
     let events = read_events(&store.join("events"));
+    if !events.iter().any(|event| event.event == "ai_change") {
+        return Ok(vec![Vec::new(); commits.len()]);
+    }
     let mut result = Vec::with_capacity(commits.len());
     for commit in commits {
         let parents = git_checked(&repo.root, &["show", "-s", "--format=%P", commit])?;

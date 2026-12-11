@@ -8,7 +8,7 @@ const OPEN_MARKER: &[u8] = b"# >>> prov-hook >>>";
 const CLOSE_MARKER: &[u8] = b"# <<< prov-hook <<<";
 const CREATED_MARKER: &[u8] = b"# prov-hook-created";
 const ADDED_NEWLINE_MARKER: &[u8] = b"# prov-hook-added-newline";
-const HOOK_NAMES: [&str; 2] = ["post-commit", "post-rewrite"];
+const HOOK_NAMES: [&str; 3] = ["post-commit", "post-rewrite", "pre-push"];
 
 #[derive(Clone, Copy)]
 enum HookAction {
@@ -80,7 +80,7 @@ pub fn doctor_status(repo: &Path) -> String {
                 .copied()
                 .collect();
             if installed.len() == HOOK_NAMES.len() {
-                "PASS git hooks: post-commit and post-rewrite installed".into()
+                "PASS git hooks: post-commit, post-rewrite, and pre-push installed".into()
             } else if installed.is_empty() {
                 "WARN git hooks: post-commit and post-rewrite not installed".into()
             } else {
@@ -257,9 +257,25 @@ fn render_block(name: &str, binary: &Path, created: bool, added_newline: bool) -
         block.push_str("  rm -f \"$prov_hook_stdin\" 2>/dev/null || :\n");
         block.push_str("fi\n");
     } else {
-        block.push_str(&format!(
-            "[ -x {binary} ] && {binary} git-event post-commit \"$@\" </dev/null >/dev/null 2>&1 &\n"
-        ));
+        if name == "pre-push" {
+            block.push_str("prov_hook_stdin=$(mktemp 2>/dev/null) || prov_hook_stdin=\n");
+            block.push_str("if [ -n \"$prov_hook_stdin\" ]; then\n  cat > \"$prov_hook_stdin\"\n");
+            block.push_str(&format!(
+                "  if [ -x {binary} ]; then {binary} push-notes --remote \"$1\" --input-file \"$prov_hook_stdin\" || exit $?; fi\n"
+            ));
+            block.push_str(
+                "  exec < \"$prov_hook_stdin\"\n  rm -f \"$prov_hook_stdin\" 2>/dev/null || :\n",
+            );
+            block.push_str("else\n");
+            block.push_str(&format!(
+                "  if [ -x {binary} ]; then {binary} push-notes --remote \"$1\" || exit $?; fi\n"
+            ));
+            block.push_str("fi\n");
+        } else {
+            block.push_str(&format!(
+                "[ -x {binary} ] && {binary} git-event post-commit \"$@\" </dev/null >/dev/null 2>&1 &\n"
+            ));
+        }
     }
     block.push_str("# <<< prov-hook <<<\n");
     block.into_bytes()

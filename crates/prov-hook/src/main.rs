@@ -6,6 +6,7 @@ use std::time::Duration;
 
 mod git_hooks;
 mod manage_hooks;
+mod notes;
 mod pr_report;
 mod setup;
 mod summary;
@@ -61,6 +62,27 @@ fn main() -> ExitCode {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(error) => cli_error(error.to_string()),
                 }
+            }
+            Err(error) => cli_error(error),
+        },
+        Some("write-note") => match notes::command(args) {
+            Ok(output) => {
+                println!("{output}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => cli_error(error),
+        },
+        Some("push-notes") => match notes::push_command(args) {
+            Ok(output) => {
+                println!("{output}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => cli_error(error),
+        },
+        Some("fetch-notes") => match notes::fetch_command(args) {
+            Ok(output) => {
+                println!("{output}");
+                ExitCode::SUCCESS
             }
             Err(error) => cli_error(error),
         },
@@ -260,7 +282,28 @@ fn derive_pending_command(args: &[String]) {
             _ => return,
         }
     }
-    let _ = prov_capture::commit::derive_pending(&repo);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let Ok(paths) = prov_capture::commit::derive_pending(&repo) else {
+            return;
+        };
+        if paths.is_empty() {
+            if std::time::Instant::now() >= deadline
+                || prov_capture::commit::pending_status(&repo).is_ok_and(|(count, _)| count == 0)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        for path in paths {
+            let Some(commit) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let _ = notes::write_for_revision(&repo, commit, false);
+        }
+        break;
+    }
 }
 
 fn show_command(args: impl Iterator<Item = String>) -> Result<(), String> {
